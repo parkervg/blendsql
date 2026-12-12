@@ -62,7 +62,7 @@ class Smoothie:
         table.add_column("Cached Tokens")
 
         time_value = (
-            str(self.meta.process_time_seconds)
+            f"{self.meta.process_time_seconds:.3f}"
             if hasattr(self.meta, "process_time_seconds")
             else "N.A."
         )
@@ -73,7 +73,7 @@ class Smoothie:
             str(f"{self.meta.prompt_tokens:,}"),
             str(f"{self.meta.completion_tokens:,}"),
             str(
-                f"{self.meta.cached_tokens:,} ({round(self.meta.cached_tokens / self.meta.prompt_tokens, 2) * 100 if self.meta.prompt_tokens else 0}%)"
+                f"{self.meta.cached_tokens:,} ({(self.meta.cached_tokens / self.meta.prompt_tokens if self.meta.prompt_tokens else 0):.0%})"
             ),
         )
 

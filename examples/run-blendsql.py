@@ -6,15 +6,15 @@ from blendsql.common.utils import fetch_from_hub
 
 load_dotenv()
 """
-vllm serve cyankiwi/Qwen3.5-9B-AWQ-4bit --host 0.0.0.0 \
+vllm serve prithivMLmods/gemma-4-E4B-it-FP8 \
+--host 0.0.0.0 \
 --port 8000 \
+--tensor-parallel-size "${num_gpus}" \
 --enable-prefix-caching \
---max-model-len 8000 \
+--max-model-len 32000 \
 --structured-outputs-config.backend guidance \
---language-model-only \
---reasoning-parser qwen3 \
---gpu_memory_utilization 0.8 \
---max-cudagraph-capture-size 32 \
+--gpu_memory_utilization 0.9 \
+--mm-processor-kwargs '{"max_length": 480000}' \
 --enable-prompt-tokens-details
 """
 
@@ -22,7 +22,7 @@ vllm serve cyankiwi/Qwen3.5-9B-AWQ-4bit --host 0.0.0.0 \
 bsql = BlendSQL(
     # DuckDB(con=duckdb.connect("./research/movies_sembench/src/data/movie_database_2000.duckdb")),
     fetch_from_hub("ecomm/sf_2000/ecomm_database_2000.duckdb"),
-    model=VLLM(model_name_or_path="RedHatAI/gemma-3-12b-it-quantized.w4a16"),
+    model=VLLM(),
     verbose=True,
 )
 

@@ -291,7 +291,14 @@ def format_basic_continuation(
             else:
                 context_dict[a_columnname] = a
     if context is not None:
-        context_dict["extra_context"] = json.loads(context)
+        if isinstance(context, str):
+            # Global context from a `context_formatter` is JSON, but context
+            #   from a `context_searcher` is plain text.
+            try:
+                context = json.loads(context)
+            except json.JSONDecodeError:
+                pass
+        context_dict["extra_context"] = context
     if context_dict:
         s += f"CONTEXT:\n{json.dumps(context_dict, ensure_ascii=False, indent=4 if len(context_dict) > 1 else None)}\n\n"
     else:

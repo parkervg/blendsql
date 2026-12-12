@@ -108,11 +108,11 @@ smoothie.print_summary()
 # │ John Adams        │ XYZ Affair, Alien and Sedition Acts                   │
 # │ Thomas Jefferson  │ Louisiana Purchase, Declaration of Independence       │
 # └───────────────────┴───────────────────────────────────────────────────────┘
-# ┌────────────┬──────────────────────┬─────────────────┬─────────────────────┐
-# │   Time (s) │   # Generation Calls │   Prompt Tokens │   Completion Tokens │
-# ├────────────┼──────────────────────┼─────────────────┼─────────────────────┤
-# │    1.25158 │                    1 │             296 │                  16 │
-# └────────────┴──────────────────────┴─────────────────┴─────────────────────┘
+# ┌──────────┬────────────────────┬───────────────┬───────────────────┬───────────────┐
+# │ Time (s) │ # Generation Calls │ Prompt Tokens │ Completion Tokens │ Cached Tokens │
+# ├──────────┼────────────────────┼───────────────┼───────────────────┼───────────────┤
+# │ 0.274    │ 1                  │ 150           │ 14                │ 64 (43%)      │
+# └──────────┴────────────────────┴───────────────┴───────────────────┴───────────────┘
 
 
 smoothie = bsql.execute(
@@ -135,14 +135,14 @@ smoothie.print_summary()
 # │ Names                                                 │ Born      │
 # ├───────────────────────────────────────────────────────┼───────────┤
 # │ George Washington, John Adams, Thomas Jefferson, J... │ 1700-1800 │
-# │ Sabrina Carpenter, Charli XCX, Elon Musk, Michelle... │ 2000-Now  │
-# │ Elvis Presley                                         │ 1900-2000 │
+# │ Sabrina Carpenter, Charli XCX, Elon Musk              │ 2000-Now  │
+# │ Michelle Obama, Elvis Presley                         │ 1900-2000 │
 # └───────────────────────────────────────────────────────┴───────────┘
-# ┌────────────┬──────────────────────┬─────────────────┬─────────────────────┐
-# │   Time (s) │   # Generation Calls │   Prompt Tokens │   Completion Tokens │
-# ├────────────┼──────────────────────┼─────────────────┼─────────────────────┤
-# │    1.03858 │                    2 │             544 │                  75 │
-# └────────────┴──────────────────────┴─────────────────┴─────────────────────┘
+# ┌──────────┬────────────────────┬───────────────┬───────────────────┬───────────────┐
+# │ Time (s) │ # Generation Calls │ Prompt Tokens │ Completion Tokens │ Cached Tokens │
+# ├──────────┼────────────────────┼───────────────┼───────────────────┼───────────────┤
+# │ 0.215    │ 11                 │ 1,851         │ 134               │ 1,056 (57%)   │
+# └──────────┴────────────────────┴───────────────┴───────────────────┴───────────────┘
 
 smoothie = bsql.execute("""
     SELECT {{
@@ -160,14 +160,13 @@ smoothie.print_summary()
 # ┌─────────────────────────────────────────────────────┐
 # │ answer                                              │
 # ├─────────────────────────────────────────────────────┤
-# │ BlendSQL is a Python library that combines SQL a... │
+# │ BlendSQL is a tool that combines SQL with Large ... │
 # └─────────────────────────────────────────────────────┘
-
-# ┌────────────┬──────────────────────┬─────────────────┬─────────────────────┐
-# │   Time (s) │   # Generation Calls │   Prompt Tokens │   Completion Tokens │
-# ├────────────┼──────────────────────┼─────────────────┼─────────────────────┤
-# │    4.07617 │                    1 │            1921 │                  50 │
-# └────────────┴──────────────────────┴─────────────────┴─────────────────────┘
+# ┌──────────┬────────────────────┬───────────────┬───────────────────┬───────────────┐
+# │ Time (s) │ # Generation Calls │ Prompt Tokens │ Completion Tokens │ Cached Tokens │
+# ├──────────┼────────────────────┼───────────────┼───────────────────┼───────────────┤
+# │ 0.732    │ 1                  │ 1,716         │ 54                │ 32 (2%)       │
+# └──────────┴────────────────────┴───────────────┴───────────────────┴───────────────┘
 ```
 
 </details>
@@ -196,7 +195,7 @@ For more info on query execution in BlendSQL, see Section 2.4 [here](https://arx
 - (11/7/25) 📝New paper: [Play by the Type Rules: Inferring Constraints for LLM Functions in Declarative Programs](https://arxiv.org/abs/2509.20208)
 - (5/30/25) Created a [Discord server](https://discord.gg/vCv7ak3WrU)
 - (5/6/25): New blog post: [Language Models, SQL, and Types, Oh My!](https://parkervg.github.io/misc/2025/05/05/sql-llms.html)
-- (5/1/15): Single-page [function documentation](https://parkervg.github.io/blendsql/reference/functions/)
+- (5/1/25): Single-page [function documentation](https://parkervg.github.io/blendsql/reference/functions/)
 - (10/26/24) New tutorial! [blendsql-by-example.ipynb](examples/blendsql-by-example.ipynb)
 
 # Features
@@ -275,7 +274,8 @@ This highlights an important point about the value-add of BlendSQL. While you *c
 - [Simple Row-Wise Classification](#simple-row-wise-classification)
 - [Search-then-Map ](#search-then-map)
     - [Specifying `return_type`](#specifying-return_type)
-- [Search-then-Reduce ](#search-then-map)
+- [Search-then-Reduce](#search-then-reduce)
+- [Extreme Multi-Label Classification](#extreme-multi-label-classification)
 - [Few-Shot Prompting](#few-shot-prompting)
 
 The below examples can use this model initialization logic to define the variable `model`. See [here](https://parkervg.github.io/blendsql/reference/models/models/) for more information on blendsql models.
@@ -371,20 +371,18 @@ bsql = BlendSQL(
     model=model,
     verbose=True, # Set `verbose=True` to see the query plan as it executes
 )
-
-_ = bsql.model.model_obj # Models are lazy loaded by default. Use this line if you want to pre-load models before execution.
 ```
 
 We can now create a custom function that will: 
   1) Fill in our f-string templatized question with values in the database
   2) Batch-retrieve top `k` relevant documents for each unrolled question 
-  3) Batch-apply the provied language model to generate a type constrained output given the document contexts 
+  3) Batch-apply the provided language model to generate a type constrained output given the document contexts 
 
 ```python
 from blendsql.search import TavilySearch, FaissVectorStore
 from blendsql.ingredients import LLMMap
 
-USE_TAVILY = True # This requires a `.env` file with a `TAVILY_API_KEY` variable defined
+USE_TAVILY = True # This requires the `TAVILY_API_KEY` environment variable (e.g. call `dotenv.load_dotenv()` on a `.env` file)
 if USE_TAVILY:
   context_searcher = TavilySearch(k=3)
 else:
@@ -487,7 +485,8 @@ bsql = BlendSQL(
                     "content": 'Edgar Frank "Ted" Codd (19 August 1923 – 18 April 2003) was a British computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.',
                 },
                 {
-                    "title": "George Washington (February 22, 1732 – December 14, 1799) was a Founding Father and the first president of the United States, serving from 1789 to 1797."
+                    "title": "George Washington",
+                    "content": "George Washington (February 22, 1732 – December 14, 1799) was a Founding Father and the first president of the United States, serving from 1789 to 1797.",
                 },
                 {
                     "title": "Thomas Jefferson",
@@ -534,7 +533,7 @@ if USE_SEARCH:
   LLMQA = LLMQA.from_args(
     context_searcher=FaissVectorStore(
       model_name_or_path="sentence-transformers/all-mpnet-base-v2",
-      documents=bsql.db.execute_to_list("SELECT DISTINCT title || content FROM documents"),
+      documents=bsql.db.execute_to_list("SELECT DISTINCT title || ' | ' || content FROM documents"),
       k=3
     )
   )
@@ -544,7 +543,7 @@ smoothie = bsql.execute(
 """
 SELECT {{
     LLMQA(
-      'Who is from {}?', 
+      'Which computer scientist is from {}?',
       /* The below subquery gets executed, and the result is inserted into the below `{}`. */
       (
         SELECT Country FROM european_countries c
@@ -555,11 +554,11 @@ SELECT {{
 """
 )
 print(smoothie.df())
-# ┌────────────┐
-# │ answer     │
-# ├────────────┤
-# │ E.F. Codd  │
-# └────────────┘
+# ┌────────────────────────┐
+# │ answer                 │
+# ├────────────────────────┤
+# │ Edgar Frank "Ted" Codd │
+# └────────────────────────┘
 ```
 
 
@@ -571,26 +570,23 @@ from blendsql.search import HybridSearch
 from blendsql.ingredients import LLMMap
 
 MultiLabelMap = LLMMap.from_args(
-    return_type_to_example=[
-        {
+    return_type_to_example={
+        "list[str]": {
             "question": "What medical conditions does the patient have?",
-            "mapping": {
-                "Patient experienced severe nausea and vomiting after taking the prescribed medication. The symptoms started within 2 hours of administration and persisted for 24 hours.": [
-                    "nausea",
-                    "vomiting",
-                    "gastrointestinal distress",
-                ],
-                "Subject reported persistent headache and dizziness following drug treatment. These symptoms interfered with daily activities and lasted for several days.": [
-                    "headache",
-                    "dizziness",
-                    "neurological symptoms",
-                ],
-            },
-            "column_name": "patient_description",
-            "table_name": "w",
-            "return_type": "list[str]",
+            "examples": [
+                {
+                    "value": "Patient experienced severe nausea and vomiting after taking the prescribed medication. The symptoms started within 2 hours of administration and persisted for 24 hours.",
+                    "column_name": "patient_description",
+                    "answer": ["nausea", "vomiting", "gastrointestinal distress"],
+                },
+                {
+                    "value": "Subject reported persistent headache and dizziness following drug treatment. These symptoms interfered with daily activities and lasted for several days.",
+                    "column_name": "patient_description",
+                    "answer": ["headache", "dizziness", "neurological symptoms"],
+                },
+            ],
         }
-    ],
+    },
     # Below, `a_long_list_of_unique_reactions` is a list[str] containing all 24k possible labels
     options_searcher=HybridSearch(
         documents=a_long_list_of_unique_reactions, model_name_or_path="intfloat/e5-base-v2", k=5
@@ -601,8 +597,9 @@ bsql = BlendSQL(
     {
         "w": {
             "patient_description": [
-                "Patient complained of severe stomach pain and diarrhea after taking the medication. The gastrointestinal symptoms were debilitating and required medical attention."
-                "Subject experienced extreme fatigue and muscle weakness following medication administration. Energy levels remained critically low for 48-72 hours post-treatment."
+                "Patient complained of severe stomach pain and diarrhea after taking the medication. The gastrointestinal symptoms were debilitating and required medical attention.",
+                "Subject experienced extreme fatigue and muscle weakness following medication administration. Energy levels remained critically low for 48-72 hours post-treatment.",
+            ]
         },
     },
     model=model,
@@ -642,8 +639,7 @@ smoothie = bsql.execute(
 ## Few-Shot Prompting
 For the LLM-based ingredients in BlendSQL, few-shot prompting can be vital. In `LLMMap`, `LLMQA` and `LLMJoin`, we provide an interface to pass custom type-aligned few-shot examples.
 #### `LLMMap`
-- [Default examples](./blendsql/ingredients/builtin/map/default_examples.json)
-- [All possible fields](./blendsql/ingredients/builtin/map/examples.py)
+- [Default examples and all possible fields](./blendsql/ingredients/builtin/map/prompts.py) (`BASE_RETURN_TYPE_TO_EXAMPLE`)
 
 ```python
 from blendsql import BlendSQL
@@ -684,10 +680,8 @@ ingredients = {
             {
                 "question": "Which weighs the most?",
                 "context": {
-                    {
-                        "Animal": ["Dog", "Gorilla", "Hamster"],
-                        "Weight": ["20 pounds", "350 lbs", "100 grams"]
-                    }
+                    "Animal": ["Dog", "Gorilla", "Hamster"],
+                    "Weight": ["20 pounds", "350 lbs", "100 grams"]
                 },
                 "answer": "Gorilla",
                 # Below are optional
@@ -702,7 +696,7 @@ bsql = BlendSQL(db, ingredients=ingredients)
 
 #### `LLMJoin`
 - [Default examples](./blendsql/ingredients/builtin/join/default_examples.json)
-- [All possible fields](./blendsql/ingredients/builtin/join/examples.py)
+- [All possible fields](./blendsql/ingredients/builtin/join/prompts.py)
 
 ```python
 from blendsql import BlendSQL
