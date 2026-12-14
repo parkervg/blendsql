@@ -26,23 +26,12 @@ def set_subqueries_to_true(node) -> exp.Expression | None:
                     return None
         if check.in_subquery(node):
             return None
-    if (
-        isinstance(
-            node,
-            (
-                exp.Select,
-                exp.Paren,
-            ),
-        )
-        and node.parent is not None
-    ):
+    # Only abstract the subqueries `get_reversed_subqueries()` executes on their own
+    if check.is_isolated_scope(node) and node.parent is not None:
         return exp.true()
-    parent_select = node.find_ancestor(
-        (
-            exp.Select,
-            exp.Paren,
-        )
-    )
+    parent_select = node.parent
+    while parent_select is not None and not check.is_isolated_scope(parent_select):
+        parent_select = parent_select.parent
     if parent_select and parent_select.parent is not None:
         return None
     return node
@@ -87,6 +76,11 @@ def set_ingredient_nodes_to_true(node) -> exp.Expression | None:
 
     Used with node.transform()
     """
+    # Case 0: a negated expression containing an Ingredient (`NOT {{A()}} = TRUE`)
+    # Abstracting the inner predicate to TRUE would give `NOT TRUE`, filtering out
+    #   every row. So we abstract the whole negation to TRUE instead.
+    if isinstance(node, exp.Not) and node.find(exp.BlendSQLFunction):
+        return exp.true()
     # Case 1: we have an Ingredient in isolation
     if isinstance(node, exp.BlendSQLFunction):
         return exp.true()
@@ -118,16 +112,10 @@ def remove_nodetype(node, nodetype: Type[exp.Expression] | tuple[Type[exp.Expres
 
 def maybe_set_subqueries_to_true(node):
     if (
-        len(
-            [
-                i
-                for i in node.find_all(
-                    (
-                        exp.Select,
-                        exp.Paren,
-                    )
-                )
-            ]
+        sum(
+            1
+            for i in node.find_all((exp.Select, exp.Paren))
+            if check.is_isolated_scope(i)
         )
         == 1
     ):

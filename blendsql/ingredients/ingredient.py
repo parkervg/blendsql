@@ -487,7 +487,11 @@ class MapIngredient(Ingredient):
         distinct_modifier = "DISTINCT" if enable_early_deduplication else ""
 
         # Get a list of values to map
-        # First, check if we've already dumped some `MapIngredient` output to the main session table
+        # Always read values from `value_source_tablename`: this is the table with this
+        #   subquery's predicates pushed down (or the base table, if there were none).
+        # The session table holds the *whole* table, so reading values from it would
+        #   map rows this subquery already filtered out.
+        skip_already_mapped = ""
         if temp_session_table_exists:
             temp_session_table = self.db.execute_to_df(
                 f'SELECT * FROM "{double_quote_escape(temp_session_tablename)}" LIMIT 1'
@@ -495,22 +499,16 @@ class MapIngredient(Ingredient):
             # We don't need to run this function on everything,
             #   if a previous subquery already got to certain values
             if new_arg_column in temp_session_table.collect_schema().names():
-                distinct_values = select_distinct_fn(
-                    f'SELECT {distinct_modifier} {select_distinct_arg} FROM "{temp_session_tablename}" WHERE "{new_arg_column}" IS NULL'
-                    + suffix
+                skip_already_mapped = (
+                    f' WHERE "{double_quote_escape(colname)}" IN ('
+                    f'SELECT "{double_quote_escape(colname)}" FROM "{double_quote_escape(temp_session_tablename)}"'
+                    f' WHERE "{double_quote_escape(new_arg_column)}" IS NULL)'
                 )
-            # Base case: this is the first time we've used this particular ingredient
-            # BUT, temp_session_tablename still exists
-            else:
-                distinct_values = select_distinct_fn(
-                    f'SELECT {distinct_modifier} {select_distinct_arg} FROM "{temp_session_tablename}"'
-                    + suffix
-                )
-        else:
-            distinct_values = select_distinct_fn(
-                f'SELECT {distinct_modifier} {select_distinct_arg} FROM "{value_source_tablename}"'
-                + suffix
-            )
+        distinct_values = select_distinct_fn(
+            f'SELECT {distinct_modifier} {select_distinct_arg} FROM "{double_quote_escape(value_source_tablename)}"'
+            + skip_already_mapped
+            + suffix
+        )
 
         if cascade_filter is not None and cascade_filter_colnames:
             # cascade_filters is a pl.LazyFrame containing some additional filters to apply to our distinct values

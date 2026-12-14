@@ -40,7 +40,11 @@ from blendsql.parse import (
     get_blendsql_fn_args,
     get_blendsql_fn_kwargs,
 )
-from blendsql.parse.cascade_filter import get_qa_cascade_filter, get_map_cascade_filter
+from blendsql.parse.cascade_filter import (
+    get_qa_cascade_filter,
+    get_map_cascade_filter,
+    resolve_cascade_filter,
+)
 from blendsql.parse.constants import MODIFIERS
 from blendsql.ingredients.ingredient import Ingredient, LMFunctionException
 from blendsql.smoothie import Smoothie, SmoothieMeta
@@ -783,6 +787,22 @@ def _blend(
         tablename_to_map_out: dict[str, tuple[pd.DataFrame, str]] = {}
         cascade_filter: pl.LazyFrame = None
         previous_cascade_filter_failed = False
+        # How results of one LM function can narrow the inputs of the next:
+        #   "chain": all LM functions in the `WHERE` are ANDed, so each one uses the
+        #       cascade filter of the function executed before it.
+        #   "required": some LM functions are combined with an `OR`. Each one uses the cascade
+        #       filter of what it requires (see `get_cascade_requirements()`).
+        #       E.g. in `{{A()}} AND ({{B()}} OR {{C()}})`, C uses A's filter, not B's;
+        #       in `({{A()}} OR {{B()}}) AND ({{C()}} OR {{D()}})`, C and D use the union of A's and B's.
+        #       Early exit is never applied in this mode.
+        cascade_mode = None
+        if enable_cascade_filter:
+            if scm.is_eligible_for_cascade_filter():
+                cascade_mode = "chain"
+            elif scm.is_eligible_for_cascade_filter(allow_or=True):
+                cascade_mode = "required"
+        # Function name -> (execution order, its cascade filter)
+        executed_cascade_filters: dict[str, tuple[int, LazyTable]] = {}
         for function_node, is_final_map in get_sorted_blendsql_nodes(
             node=scm.node,
             ingredient_alias_to_parsed_dict=ingredient_alias_to_parsed_dict,
@@ -902,6 +922,13 @@ def _blend(
             if getattr(curr_ingredient, "model", None) is not None:
                 kwargs_dict["model"] = curr_ingredient.model
 
+            current_cascade_filter = cascade_filter
+            if cascade_mode == "required":
+                current_cascade_filter = resolve_cascade_filter(
+                    scm.get_cascade_requirements(function_node),
+                    executed_cascade_filters,
+                )
+
             # Execute our ingredient function
             function_out = curr_ingredient(
                 **kwargs_dict
@@ -910,7 +937,7 @@ def _blend(
                     "get_temp_session_table": _get_temp_session_table,
                     "aliases_to_tablenames": scm.alias_to_tablename,
                     "prev_subquery_map_columns": prev_subquery_map_columns,
-                    "cascade_filter": cascade_filter,
+                    "cascade_filter": current_cascade_filter,
                     "enable_constrained_decoding": enable_constrained_decoding,
                     "enable_early_deduplication": enable_early_deduplication,
                 },
@@ -931,28 +958,32 @@ def _blend(
                     get_blendsql_func_name(function_node)
                 ] = f'"{double_quote_escape(tablename)}"."{double_quote_escape(new_col)}"'
 
-                if enable_cascade_filter:
-                    if scm.is_eligible_for_cascade_filter():
+                if cascade_mode is not None:
+                    if cascade_mode == "chain":
                         previous_cascade_filter_failed = False
-                        temp_subquery_tablename = _get_temp_subquery_table(tablename)
-                        cascade_filter = LazyTable(
-                            collect_fn=partial(
-                                get_map_cascade_filter,
-                                function_node=function_node,
-                                tablename=tablename,
-                                colname=colname,
-                                join_key_source_tablename=(
-                                    temp_subquery_tablename
-                                    if db.has_temp_table(temp_subquery_tablename)
-                                    else tablename
-                                ),
-                                new_table=new_table,
-                                new_col=new_col,
-                                scm=scm,
-                                db=db,
+                    temp_subquery_tablename = _get_temp_subquery_table(tablename)
+                    cascade_filter = LazyTable(
+                        collect_fn=partial(
+                            get_map_cascade_filter,
+                            function_node=function_node,
+                            tablename=tablename,
+                            colname=colname,
+                            join_key_source_tablename=(
+                                temp_subquery_tablename
+                                if db.has_temp_table(temp_subquery_tablename)
+                                else tablename
                             ),
-                            has_blendsql_function=True,
-                        )
+                            new_table=new_table,
+                            new_col=new_col,
+                            scm=scm,
+                            db=db,
+                        ),
+                        has_blendsql_function=True,
+                    )
+                    executed_cascade_filters[get_blendsql_func_name(function_node)] = (
+                        len(executed_cascade_filters),
+                        cascade_filter,
+                    )
 
             elif curr_ingredient.ingredient_type in (
                 IngredientType.STRING,
@@ -962,12 +993,10 @@ def _blend(
                 alias_function_name_to_result[
                     get_blendsql_func_name(function_node)
                 ] = function_out
-                if enable_cascade_filter:
-                    if (
-                        scm.is_eligible_for_cascade_filter()
-                        and len(scm.stateful_columns_referenced_by_lm_ingredients) == 1
-                    ):
-                        previous_cascade_filter_failed = False
+                if cascade_mode is not None:
+                    if len(scm.stateful_columns_referenced_by_lm_ingredients) == 1:
+                        if cascade_mode == "chain":
+                            previous_cascade_filter_failed = False
                         cascade_filter = LazyTable(
                             collect_fn=partial(
                                 get_qa_cascade_filter,
@@ -978,6 +1007,9 @@ def _blend(
                             ),
                             has_blendsql_function=True,
                         )
+                        executed_cascade_filters[
+                            get_blendsql_func_name(function_node)
+                        ] = (len(executed_cascade_filters), cascade_filter)
             elif curr_ingredient.ingredient_type == IngredientType.JOIN:
                 # 1) Get the `JOIN` clause containing function
                 # 2) Replace with just the function alias

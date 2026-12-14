@@ -24,6 +24,8 @@ def get_reversed_subqueries(node):
     """
     cte, non_cte = [], []
     for i in node.find_all((exp.Select, exp.Paren)):
+        if isinstance(i, exp.Paren) and not check.should_isolate_paren(i):
+            continue
         (cte if check.in_cte(i) else non_cte).append(i)
     return cte + non_cte[::-1]
 
@@ -580,11 +582,13 @@ class SubqueryContextManager:
             # TODO: add more
         return (None, None)
 
-    def is_eligible_for_cascade_filter(self) -> bool:
+    def is_eligible_for_cascade_filter(self, allow_or: bool = False) -> bool:
         """
         A query is eligible for cascade filtering if:
         1. It has 2+ BlendSQL functions in the WHERE clause
         2. Those functions are not separated by OR operators
+            (unless `allow_or`: then, each function may only use the cascade filters of
+            what it requires, see `get_cascade_requirements()`)
         3. There are no BlendSQL functions outside the WHERE clause (not yet supported)
         """
 
@@ -643,7 +647,7 @@ class SubqueryContextManager:
             return False
 
         # Check if there's an OR that makes cascading unsafe
-        if has_or_with_blendsql(where_node):
+        if not allow_or and has_or_with_blendsql(where_node):
             return False
 
         # Check for BlendSQL functions outside WHERE clause
@@ -663,6 +667,70 @@ class SubqueryContextManager:
             return False
 
         return True
+
+    def get_cascade_requirements(self, function_node: exp.Expression) -> list[tuple]:
+        """What must be TRUE in the `WHERE` clause for `function_node`'s value to matter.
+
+        These are the expressions ANDed (directly, or via parentheses) with one of
+        `function_node`'s ancestors, as requirement trees over BlendSQL functions:
+            ("func", name): the function's predicate holds (e.g. `{{A()}} = TRUE`)
+            ("and", [req, ...]): all of these hold
+            ("or", [req, ...]): at least one of these holds
+        Parts we can't express as a requirement (e.g. plain SQL predicates, which are
+            already pushed down) are dropped; an `OR` with such a part is dropped entirely.
+
+        Examples:
+            In `WHERE {{A()}} AND ({{B()}} OR {{C()}})`, both B and C require A,
+                but C does *not* require B: we still need C's value when B is FALSE.
+            In `WHERE ({{A()}} OR {{B()}}) AND ({{C()}} OR {{D()}})`, C and D require (A OR B).
+
+        Under a `NOT`, a FALSE (or NULL) sibling no longer determines the result,
+            so requirements found below a `NOT` are discarded.
+        Returns an empty list if `function_node` isn't used as a boolean condition in the `WHERE`.
+        """
+        where_node = self.node.find(exp.Where)
+        if where_node is None:
+            return []
+
+        def requirement(node: exp.Expression) -> tuple | None:
+            if isinstance(node, exp.Paren):
+                return requirement(node.this)
+            if isinstance(node, exp.BlendSQLFunction):
+                return ("func", get_blendsql_func_name(node))
+            if isinstance(node, (exp.And, exp.Or)):
+                children = [requirement(c) for c in (node.left, node.right)]
+                if isinstance(node, exp.And):
+                    children = [c for c in children if c is not None]
+                    return ("and", children) if children else None
+                return None if None in children else ("or", children)
+            if isinstance(node, exp.Predicate) and not isinstance(node, exp.Connector):
+                # e.g. `{{A()}} = TRUE`, `{{A()}} > 3`
+                functions = list(node.find_all(exp.BlendSQLFunction))
+                if len(functions) == 1:
+                    return ("func", get_blendsql_func_name(functions[0]))
+            return None
+
+        requirements: list[tuple] = []
+        child, parent = function_node, function_node.parent
+        while parent is not where_node:
+            if parent is None:
+                return []
+            if isinstance(parent, exp.And):
+                sibling = parent.right if child is parent.left else parent.left
+                sibling_requirement = requirement(sibling)
+                if sibling_requirement is not None:
+                    requirements.append(sibling_requirement)
+            elif isinstance(parent, exp.Not):
+                requirements = []
+            elif isinstance(parent, (exp.Or, exp.Paren)) or (
+                isinstance(parent, exp.Predicate) and child is function_node
+            ):
+                pass
+            else:
+                # e.g. inside a `CASE` or function call: not a plain boolean condition
+                return []
+            child, parent = parent, parent.parent
+        return requirements
 
     def infer_gen_constraints(
         self,

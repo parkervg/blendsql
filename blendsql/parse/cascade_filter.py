@@ -1,13 +1,14 @@
 from sqlglot import exp
 from dataclasses import dataclass
 from typing import Callable
+from functools import partial
 import polars as pl
 
 
 from blendsql.parse import SubqueryContextManager
 from blendsql.common.logger import logger, Color
 from blendsql.db import Database
-from blendsql.db.utils import double_quote_escape
+from blendsql.db.utils import double_quote_escape, LazyTable
 
 
 @dataclass
@@ -196,3 +197,62 @@ def get_map_cascade_filter(
         )
 
     return execute_cascade_filter(function_node, scm, transform_fn, execute_fn)
+
+
+def _union_cascade_filters(lazy_tables: list[LazyTable]) -> pl.LazyFrame | None:
+    """Rows passing *any* of the given cascade filters.
+    Returns None (i.e. no filter) unless all of them can be combined."""
+    frames = []
+    for lazy_table in lazy_tables:
+        frame = lazy_table.collect()
+        if frame is None:
+            return None
+        frames.append(frame.lazy() if isinstance(frame, pl.DataFrame) else frame)
+    columns = [sorted(frame.collect_schema().names()) for frame in frames]
+    if any(c != columns[0] for c in columns[1:]):
+        # e.g. filters over different columns: a row-wise union isn't meaningful
+        return None
+    return pl.concat(
+        [frame.select(columns[0]) for frame in frames], how="vertical_relaxed"
+    ).unique()
+
+
+def resolve_cascade_filter(
+    requirements: list[tuple],
+    executed_filters: dict[str, tuple[int, LazyTable]],
+) -> LazyTable | None:
+    """Picks a cascade filter satisfying `requirements` (from `get_cascade_requirements()`).
+
+    Args:
+        requirements: Requirement trees, all of which must hold.
+        executed_filters: Map from a BlendSQL function name to (execution order, its cascade filter),
+            for the functions executed so far.
+
+    We use the most recently completed requirement: its filter was itself computed on
+        values narrowed by the requirements before it.
+        - ("func", name): that function's cascade filter, if it has been executed
+        - ("or", [...]): the union of its parts, once *all* of them are available
+        - ("and", [...]): the most recently completed of its parts
+    """
+
+    def resolve(requirement: tuple) -> tuple[int, LazyTable] | None:
+        kind, value = requirement
+        if kind == "func":
+            return executed_filters.get(value)
+        resolved = [resolve(r) for r in value]
+        if kind == "and":
+            resolved = [r for r in resolved if r is not None]
+            return max(resolved, key=lambda r: r[0]) if resolved else None
+        # kind == "or"
+        if any(r is None for r in resolved):
+            return None
+        return (
+            max(r[0] for r in resolved),
+            LazyTable(
+                collect_fn=partial(_union_cascade_filters, [r[1] for r in resolved]),
+                has_blendsql_function=True,
+            ),
+        )
+
+    best = resolve(("and", requirements)) if requirements else None
+    return best[1] if best is not None else None

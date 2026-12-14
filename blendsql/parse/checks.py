@@ -42,18 +42,20 @@ def ingredients_only_in_top_select(node: exp.Expression) -> bool:
     Returns:
         bool: True if all `STRUCT` nodes are only found in the top-level SELECT statement, False otherwise.
     """
-    select_exps = list(node.find_all(exp.Select))
-    if len(select_exps) == 1:
-        # Check if the only ingredient nodes are found in top-level select expression
-        num_ingredients_in_select = sum(
-            [get_ingredient_count(i) for i in select_exps[0].expressions]
-        )
-        if num_ingredients_in_select == 0:
-            return False
-        all_ingredient_count = get_ingredient_count(node)
-        if num_ingredients_in_select == all_ingredient_count:
-            return True
-    return False
+    # Nested selects (e.g. `FROM (SELECT ...) AS t`, `WHERE x IN (SELECT ...)`) are fine,
+    #   as long as they don't contain an ingredient: the count comparison below checks this.
+    top_select = node if isinstance(node, exp.Select) else node.find(exp.Select)
+    # The top-level select needs its own `FROM`, so that we can execute the rest of it
+    #   (e.g. not `SELECT NOT EXISTS (SELECT ... FROM t) OR {{A()}}`)
+    if top_select is None or top_select.args.get("from_") is None:
+        return False
+    # Check if the only ingredient nodes are found in top-level select expression
+    num_ingredients_in_select = sum(
+        [get_ingredient_count(i) for i in top_select.expressions]
+    )
+    if num_ingredients_in_select == 0:
+        return False
+    return num_ingredients_in_select == get_ingredient_count(node)
 
 
 def in_subquery(node: exp.Expression) -> bool:
@@ -108,3 +110,34 @@ def ingredient_alias_in_query_body(node: exp.Expression) -> bool:
                 return True
 
     return False
+
+
+def should_isolate_paren(node: exp.Paren) -> bool:
+    """Whether a parenthesized expression should be executed as its own subquery.
+
+    This is only useful inside a `WHERE` clause, when the parentheses are combined
+    with an `OR` / `NOT`, e.g. `WHERE ({{A()}} AND x = 1) OR y = 2`: running
+    `SELECT * FROM t WHERE {{A()}} AND x = 1` first lets us push `x = 1` down to `A()`.
+
+    We don't isolate:
+        - Parentheses outside a `WHERE` (e.g. `SELECT CASE WHEN c THEN ({{A()}}) END`):
+            these aren't filters, and executing them as one would drop the `WHERE`.
+        - Parentheses that are a (possibly negated) top-level conjunct of the `WHERE`
+            (e.g. `WHERE x = 1 AND ({{A()}} OR {{B()}})`): isolating them would drop
+            their sibling predicates, so `A()` and `B()` would run on the whole table.
+            The enclosing `SELECT` handles these, with its usual predicate pushdown.
+    """
+    clause = node.find_ancestor(exp.Where, exp.Select)
+    if not isinstance(clause, exp.Where):
+        return False
+    parent = node.parent
+    while isinstance(parent, (exp.And, exp.Paren, exp.Not)):
+        parent = parent.parent
+    return parent is not clause
+
+
+def is_isolated_scope(node: exp.Expression) -> bool:
+    """Whether `node` is executed as its own subquery by `get_reversed_subqueries()`."""
+    return isinstance(node, exp.Select) or (
+        isinstance(node, exp.Paren) and should_isolate_paren(node)
+    )
