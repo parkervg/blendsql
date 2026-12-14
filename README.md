@@ -49,7 +49,7 @@ import pandas as pd
 from blendsql import BlendSQL
 from blendsql.models import VLLM
 
-model = VLLM("RedHatAI/gemma-3-12b-it-quantized.w4a16", base_url="http://localhost:8000/v1/")
+model = VLLM("prithivMLmods/gemma-4-E4B-it-FP8", base_url="http://localhost:8000/v1/")
 
 # Prepare our BlendSQL connection
 bsql = BlendSQL(
@@ -177,7 +177,7 @@ BlendSQL is a *superset of SQL* for problem decomposition and hybrid question-an
 
 As a result, we can *Blend* together...
 
-- 🥤 ...operations over heterogeneous data sources (e.g. tables, text, images)
+- 🥤 ...operations over heterogeneous data sources (e.g. tables, text, images, audio)
 - 🥤 ...the structured & interpretable reasoning of SQL with the generalizable reasoning of LLMs
 
 ### Core Design Principle: Be Lazy 😴
@@ -190,9 +190,10 @@ For more info on query execution in BlendSQL, see Section 2.4 [here](https://arx
 
 # 📰 News
 - (7/1/26) 📝New paper: [Large Databases Need Small, Open-Weight Language Models](https://arxiv.org/pdf/2606.31808)
+- (5/23/26) v0.1.26: Multimodal queries over [images and audio](#multimodal-queries-images--audio), [JSON Schema](#specifying-return_type) `return_type`, [deterministic execution](#deterministic-execution), and [toggleable query optimizations](#toggling-query-optimizations)
 - (2/4/26) Optimized VLLM integration, particularly for `LLMMap`
   - Define max concurrent async calls via `blendsql.config.set_async_limit(32)`
-- (11/7/25) 📝New paper: [Play by the Type Rules: Inferring Constraints for LLM Functions in Declarative Programs](https://arxiv.org/abs/2509.20208)
+- (11/7/25) 📝New paper: [Play by the Type Rules: Inferring Constraints for Small Language Models in Declarative Programs](https://arxiv.org/abs/2509.20208)
 - (5/30/25) Created a [Discord server](https://discord.gg/vCv7ak3WrU)
 - (5/6/25): New blog post: [Language Models, SQL, and Types, Oh My!](https://parkervg.github.io/misc/2025/05/05/sql-llms.html)
 - (5/1/25): Single-page [function documentation](https://parkervg.github.io/blendsql/reference/functions/)
@@ -202,7 +203,13 @@ For more info on query execution in BlendSQL, see Section 2.4 [here](https://arx
 
 - Supports many DBMS 💾
   - SQLite, PostgreSQL, DuckDB, Pandas (aka duckdb in a trenchcoat)
+- Supports many model providers 🤖
+  - vLLM, OpenAI, Anthropic, Gemini, Ollama
+- Multimodal - pass image and audio paths to LLM functions, right alongside your text columns 🖼️🔊
 - Optimized async-based parallelism with vLLM ✨
+- Deterministic execution mode for reproducible experiments 🔁
+- Structured outputs via JSON Schema `return_type` 🧾
+- Individually toggleable query optimizations (cascade filtering, early exit, constrained decoding) for ablations 🎛️
 - Write your normal queries - smart parsing optimizes what is passed to external functions 🧠
   - Traverses abstract syntax tree with [sqlglot](https://github.com/tobymao/sqlglot) to minimize LLM function calls 🌳
 - Constrained decoding with [guidance](https://github.com/guidance-ai/guidance) 🚀
@@ -222,7 +229,8 @@ For more info on query execution in BlendSQL, see Section 2.4 [here](https://arx
 @inproceedings{glenn2025play,
   title={Play by the Type Rules: Inferring Constraints for Small Language Models in Declarative Programs},
   author={Glenn, Parker and Samuel, Alfy and Liu, Daben},
-  booktitle={EurIPS 2025 Workshop: AI for Tabular Data}
+  booktitle={EurIPS 2025 Workshop: AI for Tabular Data},
+  year={2025}
 }
 
 @inproceedings{glenn2024blendsql,
@@ -250,7 +258,7 @@ Special thanks to those below for inspiring this project. Definitely recommend c
 
 On a dataset of complex questions converted to executable declarative programs (e.g. *How many test
 takers are there at the school/s in a county with population over 2 million?*), **BlendSQL is 53% faster than the pandas-based LOTUS**.
-See Section 4 of [Play by the Type Rules: Inferring Constraints for LLM Functions in Declarative Programs](https://arxiv.org/abs/2509.20208) for more details. 
+See Section 4 of [Play by the Type Rules: Inferring Constraints for Small Language Models in Declarative Programs](https://arxiv.org/abs/2509.20208) for more details. 
 
 ![latency_analysis](docs/img/runtime_analysis.png)
 
@@ -272,18 +280,23 @@ This highlights an important point about the value-add of BlendSQL. While you *c
 # Documentation 
 
 - [Simple Row-Wise Classification](#simple-row-wise-classification)
-- [Search-then-Map ](#search-then-map)
+- [Search-then-Map](#search-then-map)
     - [Specifying `return_type`](#specifying-return_type)
 - [Search-then-Reduce](#search-then-reduce)
 - [Extreme Multi-Label Classification](#extreme-multi-label-classification)
 - [Few-Shot Prompting](#few-shot-prompting)
+- [Multimodal Queries: Images & Audio](#multimodal-queries-images--audio)
+    - [Multi-Column Inputs](#multi-column-inputs)
+- [Deterministic Execution](#deterministic-execution)
+- [Toggling Query Optimizations](#toggling-query-optimizations)
+- [Inspecting Execution Metadata](#inspecting-execution-metadata)
 
 The below examples can use this model initialization logic to define the variable `model`. See [here](https://parkervg.github.io/blendsql/reference/models/models/) for more information on blendsql models.
 
 ```python
 from blendsql.models import VLLM
 
-model = VLLM("RedHatAI/gemma-3-12b-it-quantized.w4a16", base_url="http://localhost:8000/v1/")
+model = VLLM("prithivMLmods/gemma-4-E4B-it-FP8", base_url="http://localhost:8000/v1/")
 ```
 
 For all the below examples, use `smoothie.print_summary()` to get an overview of the inputs and outputs.
@@ -433,7 +446,7 @@ from blendsql import GLOBAL_HISTORY
 print(GLOBAL_HISTORY)
 ```
 
-## Specifying `return_type`
+### Specifying `return_type`
 
 Notice in the above example - what if two athletes were born in the same year, but different days? 
 
@@ -448,6 +461,7 @@ In this case, simply fetching the year of birth isn't enough for the ordering we
 | `bool`                               | `r"(t\|f\|true\|false\|True\|False)"`                                                                  |                                                                                                                                      |
 | `substring` (*Only valid for LLMMap) | complicated - see https://github.com/guidance-ai/guidance/blob/main/guidance/library/_substring.py#L11 |                                                                                                                                      |
 | `date`                               | `r"\d{4}-\d{2}-\d{2}"`                                                                                 | The ISO8601 is inserted into the query as a date type. This differs for different DBMS - in DuckDB, it would be `'1992-09-20'::DATE` |
+| Any valid [JSON Schema](https://json-schema.org/) string | N.A. Generation is constrained to valid JSON matching the schema (including `enum`, `pattern`, `required`, etc.) | The output is parsed as JSON (or `NULL` if parsing fails). |
 
 ```python
 smoothie = bsql.execute(
@@ -459,6 +473,35 @@ smoothie = bsql.execute(
     ORDER BY {{DocumentSearchMap('When was {} born?', w.Name, return_type='date')}} ASC LIMIT 1
     """
 )
+```
+
+For structured outputs, pass a JSON Schema string as the `return_type`.
+
+```sql
+SELECT {{
+    LLMMap(
+        'Extract the brand and category of this product.',
+        productDisplayName,
+        productDescriptors,
+        local_image_path,
+        return_type='{
+          "type": "object",
+          "properties": {
+            "brand": {
+              "type": "string",
+              "pattern": "^[a-z0-9 &._-]+$"
+            },
+            "category": {
+              "type": "string",
+              "enum": ["accessories", "apparel", "footwear"]
+            }
+          },
+          "required": ["brand", "category"],
+          "additionalProperties": false
+        }'
+    )
+}} AS product_info
+FROM products
 ```
 
 ## Search-then-Reduce  
@@ -721,4 +764,166 @@ ingredients = {
 }
 
 bsql = BlendSQL(db, ingredients=ingredients)
+```
+
+## Multimodal Queries: Images & Audio
+
+`LLMMap` isn't limited to text. If a value passed to the function looks like an image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, or a `data:image/...;base64` string) or audio (`.mp3`, `.wav`, `.ogg`, `.flac`, `.aac`, `.m4a`, `.webm`, or a `data:audio/...;base64` string), BlendSQL will load it and send it to the model as an image or audio input. Values can be local file paths or URLs.
+
+This means a column of file paths in your database is all you need to start querying over multimodal data - no separate preprocessing pipeline required. Just make sure the model you're using supports the modality (e.g. gemma-4-E4B for image + audio via vLLM).
+
+```python
+import pandas as pd
+from blendsql import BlendSQL
+
+bsql = BlendSQL(
+    {
+        "image_data": pd.DataFrame(
+            {
+                "City": ["Nairobi", "Nairobi", "Arusha"],
+                "ImagePath": ["images/001.jpg", "images/002.jpg", "images/003.jpg"],
+            }
+        ),
+        "audio_data": pd.DataFrame(
+            {
+                "City": ["Nairobi", "Arusha"],
+                "AudioPath": ["audio/001.wav", "audio/002.wav"],
+            }
+        ),
+    },
+    model=model,
+)
+
+# Which cities have both pictures and recordings of monkeys?
+smoothie = bsql.execute(
+    """
+    SELECT DISTINCT City FROM image_data
+    WHERE {{LLMMap('Does this image contain a monkey?', ImagePath)}}
+    INTERSECT
+    SELECT DISTINCT City FROM audio_data
+    WHERE {{LLMMap('The audio contains an animal sound. Does the audio contain monkey sounds?', AudioPath)}}
+    """
+)
+```
+
+All the usual BlendSQL machinery applies to multimodal inputs - vanilla SQL predicates are evaluated first, so below, only images of cars with manual transmissions get sent to the model, and the `LIMIT 10` lets us exit early once we've found enough undamaged cars.
+
+```sql
+SELECT cars.vin
+FROM cars, car_images
+WHERE cars.car_id = car_images.car_id
+AND cars.transmission = 'Manual'
+AND {{
+    LLMMap(
+        'You will be given an image of a car or its parts. Is the vehicle damaged?',
+        image_path
+    )
+}} = FALSE
+LIMIT 10
+```
+
+### Multi-Column Inputs
+
+`LLMMap` accepts any number of column arguments after the question. These can freely mix text, image, and audio columns - the model sees all of them together for each row.
+
+```sql
+/* Combine a product's title, description, and image to classify it */
+SELECT id, {{
+    LLMMap(
+        'Classify the clothing item given the description and image.',
+        title, descr, image_path,
+        options=('shoes', 'bottoms', 'tops', 'accessories', 'N.A.')
+    )
+}} AS category
+FROM products
+```
+
+This is also handy for pairwise comparisons over a self-join.
+
+```sql
+WITH pairs AS (
+    SELECT s1.id AS id1, i1.image_path AS image1,
+           s2.id AS id2, i2.image_path AS image2
+    FROM products s1
+    JOIN images i1 ON s1.id = i1.id
+    JOIN products s2 ON s1.id < s2.id
+    JOIN images i2 ON s2.id = i2.id
+    WHERE s1.price < 800 AND s2.price < 800
+)
+SELECT id1 || '-' || id2 AS id
+FROM pairs
+WHERE {{
+    LLMMap(
+        'Do both images display objects of the same category and have the same dominant color?',
+        image1,
+        image2
+    )
+}}
+```
+
+## Deterministic Execution
+
+By default, BlendSQL doesn't guarantee the order in which distinct values (and `options` pulled from a column) are passed to the model. In most cases this doesn't matter, but when running benchmarks or debugging a query, you'll probably want the same query to produce the same prompts in the same order every time. This matters most when using `LIMIT`, since [early exit](https://github.com/parkervg/blendsql/pull/57) means *which* rows reach the model first can change the result.
+
+```python
+from blendsql import config
+
+config.set_deterministic(True)
+```
+
+With deterministic mode on, values and options are passed to the model in the database's original row order.
+
+> [!TIP]
+> Deterministic mode controls the *inputs* to the model. For fully reproducible outputs, you'll also want to fix the model's sampling behavior (e.g. greedy decoding or a fixed `seed` passed via `extra_body`), and set a seed for any randomness in the database itself (e.g. `SELECT setseed(0.42)` in DuckDB).
+
+## Toggling Query Optimizations
+
+Each of the BlendSQL query optimizations can be switched on or off - either for the whole `BlendSQL` connection, or per query in `bsql.execute()`. All are `True` by default. This is useful for ablations, or for checking how much each optimization is saving you on your own workload.
+
+| Argument                      | Description                                                                                                                           |
+|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `enable_cascade_filter`       | Use the outputs of previous LLM functions to filter the inputs of future LLM functions.                                              |
+| `enable_early_exit`           | Stop calling the model once a `LIMIT` clause is satisfied.                                                                            |
+| `enable_constrained_decoding` | Constrain generation to valid outputs given the query context + database contents.                                                    |
+| `enable_early_deduplication`  | Apply a `SELECT DISTINCT` to the inputs of an LLM function, then `LEFT JOIN` the outputs back to the base table.                     |
+
+```python
+from blendsql import BlendSQL, config
+from blendsql.db import DuckDB
+from blendsql.models import VLLM
+
+config.set_async_limit(64)  # Max concurrent async calls to the model
+
+bsql = BlendSQL(
+    DuckDB(con),  # `con` is an existing `duckdb.DuckDBPyConnection`
+    model=VLLM(
+        "prithivMLmods/gemma-4-E4B-it-FP8",
+        base_url="http://localhost:8000/v1/",
+        extra_body={"temperature": 0.0},  # Any extra args to pass to the server
+    ),
+    enable_cascade_filter=True,
+    enable_early_exit=True,
+    enable_constrained_decoding=False,
+)
+
+# Override the connection-level defaults for a single query
+smoothie = bsql.execute(query, enable_cascade_filter=False)
+```
+
+> [!NOTE]
+> Constrained decoding with vLLM requires the server to be launched with the guidance backend: `vllm serve <model> --structured-outputs-config.backend guidance`. Enabling `--enable-prefix-caching` and `--enable-prompt-tokens-details` is also recommended, so BlendSQL can take advantage of (and report) cached prompt tokens.
+
+## Inspecting Execution Metadata
+
+Every `Smoothie` returned by `bsql.execute()` carries metadata about the run, which is what `smoothie.print_summary()` uses under the hood. You can also access it directly, e.g. for logging benchmark results.
+
+```python
+smoothie = bsql.execute(query)
+
+df = smoothie.df()
+print(smoothie.meta.num_values_passed)     # Number of values passed to LLM functions
+print(smoothie.meta.num_generation_calls)  # Number of generation calls made to the model
+print(smoothie.meta.prompt_tokens)
+print(smoothie.meta.completion_tokens)
+print(smoothie.meta.cached_tokens)
 ```
