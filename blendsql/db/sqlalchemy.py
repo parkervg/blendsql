@@ -34,6 +34,8 @@ class SQLAlchemyDatabase(Database):
         """Reset connection, so that temp tables are cleared."""
         self.con.close()
         self.con = self.engine.connect()
+        # Discard any un-materialized CTEs (e.g. if the last query raised an error)
+        self.lazy_tables.clear()
 
     def tables(self) -> list[str]:
         return inspect(self.engine).get_table_names()

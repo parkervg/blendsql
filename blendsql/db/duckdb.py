@@ -8,7 +8,7 @@ import polars as pl
 import pandas as pd
 
 from blendsql.db.database import Database
-from blendsql.db.utils import double_quote_escape
+from blendsql.db.utils import double_quote_escape, LazyTables
 from blendsql.common.logger import logger, Color
 
 _has_duckdb = importlib.util.find_spec("duckdb") is not None
@@ -57,6 +57,8 @@ class DuckDB(Database):
 
     # We use below to track which tables we should drop on '_reset_connection'
     temp_tables: set[str] = field(default_factory=set)
+    # Must be per-instance: otherwise it is shared with all other `Database` objects
+    lazy_tables: LazyTables = field(default_factory=LazyTables)
 
     @classmethod
     def from_pandas(
@@ -118,9 +120,14 @@ class DuckDB(Database):
         for tablename in self.temp_tables:
             self.con.sql(f'DROP TABLE IF EXISTS "{tablename}"')
         self.temp_tables = set()
+        # Discard any un-materialized CTEs (e.g. if the last query raised an error)
+        self.lazy_tables.clear()
 
     def has_temp_table(self, tablename: str) -> bool:
-        return tablename in self.execute_to_list("SHOW TABLES")
+        # All temp tables are created via `to_temp_table()`, and dropped via
+        #   `_reset_connection()`, so `self.temp_tables` is always in sync.
+        #   This avoids a `SHOW TABLES` round-trip on each call.
+        return tablename in self.temp_tables
 
     @cached_property
     def sqlglot_schema(self) -> dict:

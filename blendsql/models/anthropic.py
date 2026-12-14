@@ -1,3 +1,4 @@
+from functools import partial
 import os
 import asyncio
 
@@ -34,7 +35,7 @@ class Anthropic(ModelBase):
             *args,
             **kwargs,
         )
-        self.client = anthropic_sdk.AsyncAnthropic(api_key=api_key)
+        self._client_factory = partial(anthropic_sdk.AsyncAnthropic, api_key=api_key)
 
     async def _format_inputs(
         self, extra_body: dict, item: GenerationItem

@@ -659,8 +659,8 @@ def _blend(
                     and db.lazy_tables[tablename].has_blendsql_function
                 ):
                     logger.debug(
-                        Color.warning(
-                            f"Lazy table {lazy_table} already exists. Ignoring new one with SQL `{aliased_subquery.sql()}`\nThis could be due to the usage of CTEs + Union expressions."
+                        lambda: Color.warning(
+                            f"Lazy table {tablename} already exists. Ignoring new one with SQL `{aliased_subquery.sql()}`\nThis could be due to the usage of CTEs + Union expressions."  # noqa: B023
                         )
                     )
                 else:
@@ -678,6 +678,10 @@ def _blend(
                                 # Below are in case we need to call blend() again
                                 ingredients=ingredients,
                                 infer_gen_constraints=infer_gen_constraints,
+                                enable_cascade_filter=enable_cascade_filter,
+                                enable_early_exit=enable_early_exit,
+                                enable_constrained_decoding=enable_constrained_decoding,
+                                enable_early_deduplication=enable_early_deduplication,
                                 table_to_title=table_to_title,
                                 verbose=verbose,
                                 _prev_passed_values=_prev_passed_values,
@@ -1068,6 +1072,26 @@ def _blend(
                 query_context.node = query_context.node.transform(
                     transform.replace_tablename, a, temp_table_cache[t]
                 )
+
+    # Drop any CTEs containing an ingredient which are never referenced.
+    #   Otherwise, the loop below would materialize them (via their `TableAlias`),
+    #   wasting LM calls on results we never use.
+    referenced_tablenames = {t.name for t in query_context.node.find_all(exp.Table)}
+    for cte in list(query_context.node.find_all(exp.CTE)):
+        cte_name = cte.alias_or_name
+        if cte_name in referenced_tablenames:
+            continue
+        lazy_table = db.lazy_tables.get(cte_name)
+        if lazy_table is None or not lazy_table.has_blendsql_function:
+            continue
+        logger.debug(
+            Color.optimization(f"[✨] Skipping unreferenced CTE `{cte_name}`...")
+        )
+        with_node = cte.parent
+        cte.pop()
+        if isinstance(with_node, exp.With) and not with_node.expressions:
+            with_node.pop()
+        db.lazy_tables.pop(cte_name)
 
     # Finally, iter through tables in query and see if we need to collect LazyTable
     # TODO: this is materializing tables, even if we don't need them

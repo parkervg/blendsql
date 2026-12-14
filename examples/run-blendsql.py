@@ -9,7 +9,7 @@ load_dotenv()
 vllm serve prithivMLmods/gemma-4-E4B-it-FP8 \
 --host 0.0.0.0 \
 --port 8000 \
---tensor-parallel-size "${num_gpus}" \
+--tensor-parallel-size 1 \
 --enable-prefix-caching \
 --max-model-len 32000 \
 --structured-outputs-config.backend guidance \

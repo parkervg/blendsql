@@ -8,6 +8,7 @@ import inspect
 from textwrap import dedent
 import aiohttp
 import asyncio
+from functools import partial
 
 from blendsql.common.logger import logger, Color
 from blendsql.common.typing import GenerationResult, GenerationItem
@@ -34,7 +35,14 @@ class ModelBase:
         self.model_name_or_path = model_name_or_path
         self.caching = caching
         self.extra_body = extra_body or dict()
-        self.client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+        # Async clients are bound to the event loop they were first used on, and
+        #   each ingredient call runs in its own `asyncio.run()` loop.
+        #   So, we lazily create one client per event loop (see `client` below).
+        self._client_factory: Callable[[], Any] = partial(
+            AsyncOpenAI, base_url=base_url, api_key=api_key
+        )
+        self._client = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         if chat_template_kwargs is None:
             self.chat_template_kwargs = {}
         if "chat_template_kwargs" in self.extra_body:
@@ -44,6 +52,7 @@ class ModelBase:
             / f"{self.model_name_or_path}.diskcache"
         )
         self._session: aiohttp.ClientSession | None = None
+        self._session_loop: asyncio.AbstractEventLoop | None = None
 
         # Initialize counters
         self.prompt_tokens: int = 0
@@ -52,13 +61,32 @@ class ModelBase:
         self.num_generation_calls: int = 0
         self.num_cache_hits: int = 0
 
+    @property
+    def client(self):
+        """The async API client for the currently running event loop."""
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client_loop is not loop:
+            self._client = self._client_factory()
+            self._client_loop = loop
+        return self._client
+
     async def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
+        loop = asyncio.get_running_loop()
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop is not loop
+        ):
             self._session = aiohttp.ClientSession()
+            self._session_loop = loop
         return self._session
 
     async def close(self):
-        if self._session and not self._session.closed:
+        if (
+            self._session
+            and not self._session.closed
+            and self._session_loop is asyncio.get_running_loop()
+        ):
             await self._session.close()
 
     async def __aenter__(self):

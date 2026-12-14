@@ -571,23 +571,36 @@ class MapIngredient(Ingredient):
 
         global_subtable_context = None
         if context is not None:
+            # `_blend()` wraps `context` in a tuple; unwrap the single-item case
+            #   so that we can recognize e.g. a `ColumnRef`.
+            if isinstance(context, (tuple, list)) and len(context) == 1:
+                context = context[0]
             if isinstance(context, ColumnRef):
-                tablename, colname = utils.get_tablename_colname(additional_arg)
-                tablename = aliases_to_tablenames.get(tablename, tablename)
+                # Use separate variable names here: `tablename` and `colname`
+                #   refer to the mapped values, and are used below.
+                context_tablename, context_colname = utils.get_tablename_colname(
+                    context
+                )
+                context_tablename = aliases_to_tablenames.get(
+                    context_tablename, context_tablename
+                )
                 # Optionally materialize a CTE
-                if tablename in self.db.lazy_tables:
-                    materialized_smoothie = self.db.lazy_tables.pop(tablename).collect()
+                if context_tablename in self.db.lazy_tables:
+                    materialized_smoothie = self.db.lazy_tables.pop(
+                        context_tablename
+                    ).collect()
                     self.num_values_passed += (
                         materialized_smoothie.meta.num_values_passed
                     )
                     global_subtable_context = materialized_smoothie.pl().select(
-                        [colname]
+                        [context_colname]
                     )
                     if isinstance(global_subtable_context, pl.LazyFrame):
                         global_subtable_context = global_subtable_context.collect()
                 else:
                     global_subtable_context: pl.DataFrame = self.db.execute_to_df(
-                        f'SELECT "{colname}" FROM "{tablename}"', lazy=False
+                        f'SELECT "{double_quote_escape(context_colname)}" FROM "{double_quote_escape(context_tablename)}"',
+                        lazy=False,
                     )
             elif isinstance(context, pl.DataFrame):
                 global_subtable_context: pl.DataFrame = context
@@ -662,11 +675,16 @@ class MapIngredient(Ingredient):
                 # We DON'T need to join on cascade_filter_colnames, since these weren't neccesarily operated on in the map call.
                 on=set([colname])
                 | set([i.columnname for i in resolved_additional_args]),
+                # Row order must match `original_table`: results are later aligned
+                #   to the base table by position. (polars>=2 doesn't preserve it by default)
+                maintain_order="left",
             )
         else:
             if not enable_early_deduplication:
                 mapped_subtable = mapped_subtable.unique(subset=[colname], keep="first")
-            new_table = original_table.join(mapped_subtable, how="left", on=colname)
+            new_table = original_table.join(
+                mapped_subtable, how="left", on=colname, maintain_order="left"
+            )
         # Now, new table has original columns + column with the name of the question we answered
         return (new_arg_column, tablename, colname, new_table)
 

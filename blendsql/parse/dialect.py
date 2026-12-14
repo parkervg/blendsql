@@ -1,10 +1,17 @@
 import re
+import threading
 import sqlglot.dialects
+from sqlglot.helper import name_sequence
 from sqlglot.dialects import SQLite, Postgres
 from sqlglot.schema import MappingSchema
 from sqlglot import parse_one
 from sqlglot.optimizer.qualify_columns import qualify_columns
 from sqlglot.schema import Schema
+from sqlglot.optimizer.scope import traverse_scope
+from sqlglot.optimizer.resolver import Resolver
+from sqlglot.errors import OptimizeError
+
+from blendsql.common.logger import logger, Color
 
 import sqlglot
 from sqlglot import TokenType
@@ -173,15 +180,95 @@ def _wrap_bare_blendsql(node):
     elif isinstance(node, exp.Where):
         if is_blendsql_node(node.this):
             node.set("this", exp.EQ(this=node.this, expression=exp.true()))
+    elif is_blendsql_node(node):
+        # Kwarg names (e.g. `quantifier` in `quantifier='{2}'`) get parsed as columns.
+        #   Make them plain identifiers, so `qualify_columns` doesn't try to resolve them.
+        for arg in node.expressions or []:
+            if isinstance(arg, exp.EQ) and isinstance(arg.this, exp.Column):
+                if not arg.this.table:
+                    arg.set("this", arg.this.this)
     return node
+
+
+def _infer_unknown_source_columns(node: exp.Expression, schema: Schema) -> None:
+    """Re-implements the `infer_schema=True` behavior that sqlglot removed from
+    `qualify_columns` (after v30.1.0):
+        if a column can't be found in any source of its scope, and exactly one
+        source has unknown columns (e.g. `SELECT *` in a CTE, or a table missing
+        from the schema), attribute the column to that source.
+    """
+    for scope in traverse_scope(node):
+        if not scope.unqualified_columns:
+            continue
+        resolver = Resolver(scope, schema)
+        known_columns, unknown_sources = set(), []
+        for source_name in scope.selected_sources:
+            columns = resolver.get_source_columns(source_name)
+            if not columns or "*" in columns:
+                unknown_sources.append(source_name)
+            else:
+                known_columns.update(columns)
+        # An unaliased source (e.g. `FROM read_text(...)`) has no name to qualify with
+        if len(unknown_sources) != 1 or not unknown_sources[0]:
+            continue
+        select_aliases = (
+            set(scope.expression.named_selects)
+            if isinstance(scope.expression, exp.Select)
+            else set()
+        )
+        for column in scope.unqualified_columns:
+            if column.name in known_columns or column.name in select_aliases:
+                continue
+            column.set("table", exp.to_identifier(unknown_sources[0]))
+
+
+_generator_cache = threading.local()
+
+
+def _cached_generate(dialect: sqlglot.Dialect, expression, copy=True, **opts) -> str:
+    """Generate SQL, re-using a single `Generator` per (dialect, opts, thread).
+
+    The mypyc-compiled sqlglot DuckDB generator re-parses ~15 SQL template strings
+    on every instantiation (~2.5ms each time), and BlendSQL calls `.sql()` many
+    times per query. Re-using the generator removes that overhead.
+    """
+    cache = getattr(_generator_cache, "cache", None)
+    if cache is None:
+        cache = _generator_cache.cache = {}
+        _generator_cache.busy = set()
+    try:
+        key = (
+            type(dialect),
+            dialect.normalization_strategy,
+            dialect.version,
+            tuple(sorted(dialect.settings.items())),
+            tuple(sorted(opts.items())),
+        )
+        hash(key)
+    except TypeError:
+        # Some unhashable option was passed; don't cache
+        return dialect.generator(**opts).generate(expression, copy=copy)
+    if key in _generator_cache.busy:
+        # Re-entrant call while this generator is in use; use a fresh one
+        return dialect.generator(**opts).generate(expression, copy=copy)
+    generator = cache.get(key)
+    if generator is None:
+        generator = cache[key] = dialect.generator(**opts)
+    # Reset per-generation state
+    generator._next_name = name_sequence("_t")
+    _generator_cache.busy.add(key)
+    try:
+        return generator.generate(expression, copy=copy)
+    finally:
+        _generator_cache.busy.discard(key)
 
 
 class BlendSQLDialect(sqlglot.Dialect):
     class Tokenizer(sqlglot.Tokenizer):
         pass
 
-    def generate(self, expression, **opts) -> str:
-        sql = super().generate(expression, **opts)
+    def generate(self, expression, copy=True, **opts) -> str:
+        sql = _cached_generate(self, expression, copy=copy, **opts)
         return _postprocess_blendsql_sql(sql)
 
 
@@ -232,15 +319,22 @@ def _parse_one(
         node = parse_one(modified_sql, dialect=dialect)
         node = node.transform(_wrap_bare_blendsql)
     if schema is not None:
-        node = qualify_columns(
-            expression=node,
-            schema=MappingSchema(schema, dialect=dialect, normalize=False),
-            expand_alias_refs=True,
-            expand_stars=False,
-            allow_partial_qualification=True,
-            infer_schema=True,
-            dialect=dialect,
-        )
+        mapping_schema = MappingSchema(schema, dialect=dialect, normalize=False)
+        _infer_unknown_source_columns(node, mapping_schema)
+        try:
+            node = qualify_columns(
+                expression=node.copy(),
+                schema=mapping_schema,
+                expand_alias_refs=True,
+                expand_stars=False,
+                allow_partial_qualification=True,
+                dialect=dialect,
+            )
+        except OptimizeError as e:
+            # e.g. a column from an un-aliased table function in a correlated subquery,
+            #   like `(SELECT content FROM read_text(...))`. sqlglot can't name its source,
+            #   so we leave the query as-is (it is still valid SQL).
+            logger.debug(Color.warning(f"Skipping column qualification: {e}"))
 
         # if isinstance(sql, str) and dialect.__name__ == "BlendSQLDuckDB":
         #     # Otherwise,
